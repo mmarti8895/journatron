@@ -1,0 +1,190 @@
+openapi: 3.1.0
+info:
+  title: Journatron Local API
+  version: 0.1.0
+  description: Local loopback API for diagnostic case workspaces. No network auth is required because the app binds locally by default.
+servers:
+  - url: http://127.0.0.1:8765
+paths:
+  /api/cases:
+    get:
+      summary: List local diagnostic cases
+      responses:
+        "200":
+          description: Cases returned
+    post:
+      summary: Create a diagnostic case
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name:
+                  type: string
+                customer_ref:
+                  type: string
+      responses:
+        "201":
+          description: Case created
+        "400":
+          description: Invalid request
+  /api/cases/{case_id}:
+    get:
+      summary: Get case details
+      parameters:
+        - $ref: "#/components/parameters/CaseId"
+      responses:
+        "200":
+          description: Case payload returned
+        "404":
+          description: Case not found
+    put:
+      summary: Rename or update a case
+      parameters:
+        - $ref: "#/components/parameters/CaseId"
+      responses:
+        "200":
+          description: Case updated
+    delete:
+      summary: Delete a local case and its artifacts
+      parameters:
+        - $ref: "#/components/parameters/CaseId"
+      responses:
+        "200":
+          description: Case deleted
+  /api/cases/{case_id}/artifacts:
+    get:
+      summary: List case artifacts
+      parameters:
+        - $ref: "#/components/parameters/CaseId"
+      responses:
+        "200":
+          description: Artifacts returned
+    post:
+      summary: Upload and ingest a diagnostic artifact
+      parameters:
+        - $ref: "#/components/parameters/CaseId"
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [file]
+              properties:
+                file:
+                  type: string
+                  format: binary
+      responses:
+        "201":
+          description: Artifact stored and ingestion attempted
+        "400":
+          description: Invalid upload
+  /api/cases/{case_id}/overview:
+    get:
+      summary: Get deterministic triage overview
+      parameters:
+        - $ref: "#/components/parameters/CaseId"
+      responses:
+        "200":
+          description: Overview returned
+  /api/cases/{case_id}/timeline:
+    get:
+      summary: Get case timeline evidence
+      parameters:
+        - $ref: "#/components/parameters/CaseId"
+        - name: around
+          in: query
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Timeline returned
+  /api/cases/{case_id}/consent:
+    post:
+      summary: Grant or revoke per-case remote provider consent
+      parameters:
+        - $ref: "#/components/parameters/CaseId"
+      responses:
+        "200":
+          description: Consent state returned
+  /api/cases/{case_id}/analysis:
+    get:
+      summary: List recent analysis jobs
+      parameters:
+        - $ref: "#/components/parameters/CaseId"
+      responses:
+        "200":
+          description: Jobs returned
+    post:
+      summary: Run LLM-assisted analysis
+      parameters:
+        - $ref: "#/components/parameters/CaseId"
+      responses:
+        "200":
+          description: Analysis job returned
+        "403":
+          description: Remote provider consent required
+  /api/cases/{case_id}/chat:
+    get:
+      summary: List chat turns
+      parameters:
+        - $ref: "#/components/parameters/CaseId"
+      responses:
+        "200":
+          description: Chat turns returned
+    post:
+      summary: Ask an evidence-grounded question
+      parameters:
+        - $ref: "#/components/parameters/CaseId"
+      responses:
+        "200":
+          description: Chat answer returned
+        "403":
+          description: Remote provider consent required
+  /api/cases/{case_id}/summary:
+    post:
+      summary: Generate an evidence-backed support summary
+      parameters:
+        - $ref: "#/components/parameters/CaseId"
+      responses:
+        "200":
+          description: Summary returned
+  /api/cases/{case_id}/evidence/{evidence_id}:
+    get:
+      summary: Resolve a citation to local evidence and raw excerpt details
+      parameters:
+        - $ref: "#/components/parameters/CaseId"
+        - name: evidence_id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        "200":
+          description: Citation returned
+        "404":
+          description: Evidence not found
+  /api/providers:
+    get:
+      summary: List configured providers
+      responses:
+        "200":
+          description: Provider settings returned
+components:
+  parameters:
+    CaseId:
+      name: case_id
+      in: path
+      required: true
+      schema:
+        type: string
+  schemas:
+    Error:
+      type: object
+      properties:
+        error:
+          type: string

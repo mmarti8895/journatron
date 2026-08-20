@@ -1,0 +1,8 @@
+__pycache__/
+*.py[cod]
+.coverage
+.env
+!.env.example
+.venv/
+.journatron/
+journatron-data/
