@@ -54,6 +54,18 @@ class JournatronHandler(BaseHTTPRequestHandler):
                 case = self.local_app.db.update_case(path[2], data.get("name", ""), data.get("customer_ref"))
                 self._json(case)
                 return
+            if len(path) == 3 and path[:2] == ["api", "providers"]:
+                data = self._json_body()
+                setting = self.local_app.providers.update_settings(
+                    path[2],
+                    data.get("endpoint"),
+                    data.get("model"),
+                    data.get("enabled") if "enabled" in data else None,
+                    data.get("api_key"),
+                    bool(data.get("clear_api_key")),
+                )
+                self._json(setting)
+                return
             self._json({"error": "Not found"}, HTTPStatus.NOT_FOUND)
         except Exception as exc:
             self._error(exc)
@@ -64,6 +76,9 @@ class JournatronHandler(BaseHTTPRequestHandler):
             if len(path) == 3 and path[:2] == ["api", "cases"]:
                 self.local_app.cases.delete_case(path[2])
                 self._json({"deleted": True})
+                return
+            if len(path) == 4 and path[:2] == ["api", "providers"] and path[3] == "credential":
+                self._json(self.local_app.providers.clear_api_key(path[2]))
                 return
             self._json({"error": "Not found"}, HTTPStatus.NOT_FOUND)
         except Exception as exc:
@@ -76,6 +91,9 @@ class JournatronHandler(BaseHTTPRequestHandler):
         path = self._segments()
         if path == []:
             self._html(render_workspace(self.local_app, self._query().get("case", [None])[0]))
+            return
+        if path == ["settings"]:
+            self._html(render_settings(self.local_app, self._query().get("case", [None])[0]))
             return
         if path == ["openapi.yaml"]:
             self._serve_text(Path("docs/openapi.yaml"), "application/yaml")
@@ -109,7 +127,7 @@ class JournatronHandler(BaseHTTPRequestHandler):
             self._json(resolve_citation(self.local_app.db, path[2], path[4]))
             return
         if path == ["api", "providers"]:
-            self._json({"providers": self.local_app.db.list_provider_settings()})
+            self._json({"providers": self.local_app.providers.list_settings()})
             return
         self._json({"error": "Not found"}, HTTPStatus.NOT_FOUND)
 
@@ -149,6 +167,18 @@ class JournatronHandler(BaseHTTPRequestHandler):
                 _empty_to_none(form.get("model")),
             )
             self._redirect(f"/?case={urllib.parse.quote(path[1])}")
+            return
+        if len(path) == 3 and path[0] == "settings" and path[1] == "providers":
+            form = self._form_body()
+            self.local_app.providers.update_settings(
+                path[2],
+                form.get("endpoint"),
+                form.get("model"),
+                form.get("enabled") == "yes",
+                form.get("api_key"),
+                form.get("clear_api_key") == "yes",
+            )
+            self._redirect(_settings_path(_empty_to_none(form.get("return_case"))))
             return
         if path == ["api", "cases"]:
             data = self._json_body()
@@ -287,6 +317,7 @@ def render_workspace(app: JournatronApp, selected_case_id: str | None) -> str:
     cases = app.db.list_cases()
     selected = selected_case_id or (cases[0]["id"] if cases else None)
     active = overview_payload(app, selected) if selected else None
+    settings_href = _settings_path(selected)
     return f"""<!doctype html>
 <html lang="en">
 <head>
@@ -301,7 +332,10 @@ def render_workspace(app: JournatronApp, selected_case_id: str | None) -> str:
       <h1>Journatron</h1>
       <p>Local diagnostic case workspace</p>
     </div>
-    <a href="/openapi.yaml">OpenAPI</a>
+    <nav class="topnav">
+      <a href="/openapi.yaml">OpenAPI</a>
+      <a class="icon-link" href="{html.escape(settings_href)}" aria-label="Settings" title="Settings">&#9881;</a>
+    </nav>
   </header>
   <main>
     <aside>
@@ -313,6 +347,40 @@ def render_workspace(app: JournatronApp, selected_case_id: str | None) -> str:
       <nav>{_case_links(cases, selected)}</nav>
     </aside>
     <section>{_case_panel(app, active) if active else _empty_panel()}</section>
+  </main>
+</body>
+</html>"""
+
+
+def render_settings(app: JournatronApp, return_case_id: str | None) -> str:
+    back_href = _workspace_path(return_case_id)
+    return f"""<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Journatron Settings</title>
+  <style>{_css()}</style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>Settings</h1>
+      <p>Provider configuration for local analysis and chat</p>
+    </div>
+    <nav class="topnav">
+      <a href="{html.escape(back_href)}">Workspace</a>
+      <a href="/openapi.yaml">OpenAPI</a>
+    </nav>
+  </header>
+  <main class="settings-main">
+    <section>
+      <article>
+        <h2>Provider Settings</h2>
+        <p class="muted">Saved API keys are local overrides. Blank key fields keep the existing saved key unchanged.</p>
+      </article>
+      <div class="grid settings-grid">{_provider_settings_forms(app.providers.list_settings(), return_case_id)}</div>
+    </section>
   </main>
 </body>
 </html>"""
@@ -368,11 +436,8 @@ def _case_panel(app: JournatronApp, payload: dict[str, Any]) -> str:
 </div>
 <div class="grid">
   <article>
-    <h3>Provider</h3>
-    {_provider_forms(app, case)}
-  </article>
-  <article>
     <h3>Analysis</h3>
+    {_remote_consent_forms(app, case)}
     <form method="post" action="/cases/{html.escape(case['id'])}/analysis">
       {_provider_select(app)}
       <label>Model override <input name="model"></label>
@@ -435,17 +500,19 @@ def _repeated(items: list[dict[str, Any]]) -> str:
 
 
 def _provider_select(app: JournatronApp, allow_empty: bool = False) -> str:
-    options = ["<option value=''>Deterministic</option>"] if allow_empty else []
-    for setting in app.db.list_provider_settings():
+    options = ["<option value=''>No LLM</option>"] if allow_empty else []
+    for setting in app.providers.list_settings():
+        if not setting["enabled"]:
+            continue
         options.append(f"<option value='{html.escape(setting['provider'])}'>{html.escape(setting['provider'])}</option>")
     return f"<label>Provider <select name='provider'>{''.join(options)}</select></label>"
 
 
-def _provider_forms(app: JournatronApp, case: dict[str, Any]) -> str:
+def _remote_consent_forms(app: JournatronApp, case: dict[str, Any]) -> str:
     disclosure = app.privacy.disclosure(case.get("remote_consent_provider") or "ollama")
     providers = "".join(
         f"<button name='provider' value='{html.escape(item['provider'])}' type='submit'>{html.escape(item['provider'])}</button>"
-        for item in app.db.list_provider_settings()
+        for item in app.providers.list_settings()
         if item["provider"] in {"openai", "claude"}
     )
     return (
@@ -454,6 +521,43 @@ def _provider_forms(app: JournatronApp, case: dict[str, Any]) -> str:
         f"<form method='post' action='/cases/{html.escape(case['id'])}/consent'>"
         f"<input type='hidden' name='granted' value='yes'>{providers}</form>"
     )
+
+
+def _provider_settings_forms(settings: list[dict[str, Any]], return_case_id: str | None) -> str:
+    return "".join(_provider_settings_form(setting, return_case_id) for setting in settings)
+
+
+def _provider_settings_form(setting: dict[str, Any], return_case_id: str | None) -> str:
+    checked = " checked" if setting["enabled"] else ""
+    key_field = ""
+    if setting["requires_api_key"]:
+        key_field = (
+            "<label>API key override "
+            "<input name='api_key' type='password' autocomplete='off' "
+            "placeholder='Paste a new key to save a local override'></label>"
+        )
+    clear_button = ""
+    if setting["credential_source"] == "local_override":
+        clear_button = "<button class='secondary' type='submit' name='clear_api_key' value='yes'>Clear saved key</button>"
+    return_case_input = ""
+    if return_case_id:
+        return_case_input = f"<input type='hidden' name='return_case' value='{html.escape(return_case_id)}'>"
+    return f"""
+<article>
+  <h3>{html.escape(setting['provider'])}</h3>
+  <p class="credential-status">Credential: {html.escape(setting['credential_source'].replace('_', ' '))}</p>
+  <form method="post" action="/settings/providers/{html.escape(setting['provider'])}">
+    {return_case_input}
+    <label>Endpoint <input name="endpoint" value="{html.escape(setting['endpoint'])}" required></label>
+    <label>Model <input name="model" value="{html.escape(setting['model'])}" required></label>
+    <label class="checkline"><input name="enabled" type="checkbox" value="yes"{checked}> Enabled</label>
+    {key_field}
+    <div class="button-row">
+      <button type="submit">Save</button>
+      {clear_button}
+    </div>
+  </form>
+</article>"""
 
 
 def _analysis_jobs(jobs: list[dict[str, Any]]) -> str:
@@ -492,7 +596,7 @@ def _css() -> str:
 :root { color-scheme: light; --ink:#1f2933; --muted:#667085; --line:#d7dee8; --bg:#f6f8fb; --panel:#ffffff; --accent:#0f766e; --danger:#b42318; --warn:#b7791f; }
 * { box-sizing: border-box; }
 body { margin: 0; font-family: ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; color: var(--ink); background: var(--bg); }
-header { display:flex; align-items:center; justify-content:space-between; padding: 18px 24px; border-bottom:1px solid var(--line); background: var(--panel); }
+header { display:flex; align-items:center; justify-content:space-between; gap:16px; padding: 18px 24px; border-bottom:1px solid var(--line); background: var(--panel); }
 h1, h2, h3, h4, p { margin: 0; }
 h1 { font-size: 22px; }
 h2 { font-size: 20px; }
@@ -501,23 +605,33 @@ h4 { font-size: 13px; margin: 14px 0 6px; }
 p, label, td, th, input, select, button, a { font-size: 14px; }
 header p, .muted, small { color: var(--muted); }
 main { display:grid; grid-template-columns: 280px 1fr; min-height: calc(100vh - 74px); }
+main.settings-main { display:block; }
 aside { padding: 18px; border-right:1px solid var(--line); background: #eef3f8; }
 section { padding: 18px; }
 article { background: var(--panel); border:1px solid var(--line); border-radius:8px; padding: 16px; margin-bottom: 16px; }
 .grid { display:grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 16px; }
+.settings-grid { align-items:start; }
 .metrics article { margin:0; }
 .metrics span { display:block; color: var(--muted); margin-bottom: 8px; }
 .metrics strong { font-size: 16px; overflow-wrap:anywhere; }
 .toolbar { display:flex; align-items:center; justify-content:space-between; gap: 16px; margin-bottom: 16px; }
+.topnav { display:flex; align-items:center; gap:10px; }
 form { display:grid; gap: 10px; margin-bottom: 14px; }
 label { display:grid; gap: 4px; font-weight: 600; }
 input, select { width:100%; border:1px solid var(--line); border-radius:6px; padding:8px 10px; background:#fff; }
+input[type="checkbox"] { width:auto; }
+.checkline { display:flex; align-items:center; gap:8px; }
 button { border:0; border-radius:6px; padding:9px 12px; color:#fff; background:var(--accent); cursor:pointer; }
 button.danger { background:var(--danger); }
+button.secondary { background:#475467; }
 nav { display:grid; gap:8px; }
 a { color: var(--accent); text-decoration:none; }
 nav a { padding:10px; border-radius:6px; background:#fff; border:1px solid transparent; }
 nav a.active { border-color: var(--accent); font-weight:700; }
+.topnav a { background:transparent; border:0; padding:6px 8px; }
+.icon-link { font-size:22px; line-height:1; }
+.button-row { display:flex; flex-wrap:wrap; gap:8px; }
+.credential-status { margin-bottom:12px; color:var(--muted); }
 table { width:100%; border-collapse: collapse; }
 td, th { padding:8px; border-bottom:1px solid var(--line); text-align:left; vertical-align:top; overflow-wrap:anywhere; }
 .turn { background:#f9fbfd; border:1px solid var(--line); border-radius:8px; padding:12px; margin-bottom:10px; }
@@ -526,6 +640,14 @@ td, th { padding:8px; border-bottom:1px solid var(--line); text-align:left; vert
 .event span { color: var(--warn); font-weight:700; }
 @media (max-width: 860px) { main { grid-template-columns: 1fr; } aside { border-right:0; border-bottom:1px solid var(--line); } .event { grid-template-columns: 1fr; } }
 """
+
+
+def _settings_path(case_id: str | None) -> str:
+    return "/settings" if not case_id else f"/settings?case={urllib.parse.quote(case_id)}"
+
+
+def _workspace_path(case_id: str | None) -> str:
+    return "/" if not case_id else f"/?case={urllib.parse.quote(case_id)}"
 
 
 def _empty_to_none(value: str | None) -> str | None:

@@ -71,20 +71,82 @@ class ProviderService:
             except KeyError:
                 self.db.upsert_provider_setting(provider, endpoint, model, api_key_env)
 
+    def list_settings(self) -> list[dict[str, Any]]:
+        return [self._sanitized_setting(setting) for setting in self.db.list_provider_settings()]
+
+    def update_settings(
+        self,
+        provider: str,
+        endpoint: str | None = None,
+        model: str | None = None,
+        enabled: bool | None = None,
+        api_key: str | None = None,
+        clear_api_key: bool = False,
+    ) -> dict[str, Any]:
+        setting = self.db.get_provider_setting(provider.lower())
+        new_endpoint = setting["endpoint"] if endpoint is None else endpoint.strip()
+        new_model = setting["model"] if model is None else model.strip()
+        if not new_endpoint:
+            raise ValueError("Provider endpoint is required")
+        if not new_model:
+            raise ValueError("Provider model is required")
+        updated = self.db.upsert_provider_setting(
+            setting["provider"],
+            new_endpoint,
+            new_model,
+            setting["api_key_env"],
+            setting["enabled"] if enabled is None else enabled,
+        )
+        if clear_api_key:
+            self.db.clear_provider_credential(setting["provider"])
+        elif api_key is not None and api_key.strip():
+            self.db.set_provider_credential(setting["provider"], api_key.strip())
+        return self._sanitized_setting(updated)
+
+    def clear_api_key(self, provider: str) -> dict[str, Any]:
+        setting = self.db.get_provider_setting(provider.lower())
+        self.db.clear_provider_credential(setting["provider"])
+        return self._sanitized_setting(setting)
+
     def get(self, provider: str) -> tuple[LLMProvider, dict[str, Any]]:
         setting = self.db.get_provider_setting(provider.lower())
         if not setting["enabled"]:
             raise RuntimeError(f"Provider disabled: {provider}")
         if setting["provider"] in self._overrides:
             return self._overrides[setting["provider"]], setting
+        api_key_override = self.db.get_provider_credential(setting["provider"])
         provider_settings = ProviderSettings(
             setting["provider"],
             setting["endpoint"],
             setting["model"],
             setting["api_key_env"],
             self.config.environment,
+            api_key_override,
         )
         return provider_from_settings(provider_settings), setting
+
+    def _sanitized_setting(self, setting: dict[str, Any]) -> dict[str, Any]:
+        source = self._credential_source(setting)
+        return {
+            "provider": setting["provider"],
+            "endpoint": setting["endpoint"],
+            "model": setting["model"],
+            "api_key_env": setting["api_key_env"],
+            "enabled": setting["enabled"],
+            "updated_at": setting["updated_at"],
+            "requires_api_key": setting["api_key_env"] is not None,
+            "has_api_key": source in {"local_override", "environment"},
+            "credential_source": source,
+        }
+
+    def _credential_source(self, setting: dict[str, Any]) -> str:
+        if self.db.get_provider_credential(setting["provider"]):
+            return "local_override"
+        if setting["api_key_env"] is None:
+            return "not_required"
+        if self.config.environment.get(setting["api_key_env"]):
+            return "environment"
+        return "missing"
 
 
 class AnalysisService:

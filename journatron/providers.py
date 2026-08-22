@@ -45,8 +45,11 @@ class ProviderSettings:
     model: str
     api_key_env: str | None
     environment: Mapping[str, str] | None = field(default=None, repr=False, compare=False)
+    api_key_override: str | None = field(default=None, repr=False, compare=False)
 
     def api_key(self) -> str | None:
+        if self.api_key_override:
+            return self.api_key_override
         if not self.api_key_env:
             return None
         environment = os.environ if self.environment is None else self.environment
@@ -85,7 +88,7 @@ class OpenAIProvider(BaseHTTPProvider):
     def complete(self, request: ProviderRequest, token: CancellationToken | None = None) -> ProviderResponse:
         api_key = self.settings.api_key()
         if not api_key:
-            raise RuntimeError("OPENAI_API_KEY is not configured")
+            raise RuntimeError("OPENAI_API_KEY is not configured; add it in Settings or .env")
         payload = {"model": request.model, "messages": request.messages, "temperature": 0.2}
         data = self._post_with_retries({"Authorization": f"Bearer {api_key}"}, payload, request, token)
         choices = data.get("choices")
@@ -104,7 +107,7 @@ class ClaudeProvider(BaseHTTPProvider):
     def complete(self, request: ProviderRequest, token: CancellationToken | None = None) -> ProviderResponse:
         api_key = self.settings.api_key()
         if not api_key:
-            raise RuntimeError("ANTHROPIC_API_KEY is not configured")
+            raise RuntimeError("ANTHROPIC_API_KEY is not configured; add it in Settings or .env")
         system = "\n".join(msg["content"] for msg in request.messages if msg["role"] == "system")
         messages = [msg for msg in request.messages if msg["role"] != "system"]
         payload = {"model": request.model, "max_tokens": 1200, "system": system, "messages": messages}

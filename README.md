@@ -55,6 +55,16 @@ export JOURNATRON_OLLAMA_MODEL=llama3.1
 export JOURNATRON_OLLAMA_ENDPOINT=http://127.0.0.1:11434/api/chat
 ```
 
+You can also open Settings from the gear icon in the app header to configure OpenAI, Claude, and Ollama providers locally. Settings can update a provider endpoint, model, enabled state, and an optional API key override. API key fields are write-only: after saving, the UI and API show only credential status and source metadata.
+
+Credential lookup order is:
+
+1. Saved local Settings API key override
+2. Process environment or top-level `.env`
+3. Missing credential
+
+Leaving an API key field blank while saving preserves any existing local override. Use **Clear saved key** in Settings, or `DELETE /api/providers/{provider}/credential`, to remove the local override and fall back to `.env` or process environment credentials. Settings never mutates `.env`.
+
 ## Local Data
 
 Journatron stores local data under `JOURNATRON_DATA_DIR`:
@@ -63,6 +73,8 @@ Journatron stores local data under `JOURNATRON_DATA_DIR`:
 - `cases/<case_id>/artifacts/`: raw uploaded diagnostic files
 
 Raw artifacts stay local. OpenAI and Claude require per-case remote consent before log-derived content is sent. Remote payloads are built from redacted retrieved snippets and deterministic summaries, not whole raw uploads. Ollama is treated as a local provider.
+
+Saved Settings API key overrides are stored in the local Journatron database under `JOURNATRON_DATA_DIR`. They are not returned by provider settings APIs, rendered in HTML, included in audit records, or written into analysis/chat records.
 
 ## Supported Inputs
 
@@ -90,6 +102,6 @@ OpenAPI documentation lives at `docs/openapi.yaml` and is served locally at `/op
 ## Troubleshooting
 
 - If remote analysis is blocked, grant consent for the selected case and provider.
-- If OpenAI or Claude fail, confirm `OPENAI_API_KEY` or `ANTHROPIC_API_KEY` is set in the process environment or top-level `.env`.
+- If OpenAI or Claude fail, confirm Settings has a saved key override or `OPENAI_API_KEY` / `ANTHROPIC_API_KEY` is set in the process environment or top-level `.env`.
 - If Ollama fails, confirm Ollama is running and `JOURNATRON_OLLAMA_ENDPOINT` points to the local API.
 - If an upload is unsupported, confirm it is a systemd journal text or JSON export.

@@ -170,10 +170,66 @@ paths:
           description: Evidence not found
   /api/providers:
     get:
-      summary: List configured providers
+      summary: List sanitized provider settings
       responses:
         "200":
-          description: Provider settings returned
+          description: Provider settings returned without API key values
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  providers:
+                    type: array
+                    items:
+                      $ref: "#/components/schemas/ProviderSetting"
+  /api/providers/{provider}:
+    put:
+      summary: Update a provider setting and optionally save a local API key override
+      parameters:
+        - $ref: "#/components/parameters/Provider"
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                endpoint:
+                  type: string
+                model:
+                  type: string
+                enabled:
+                  type: boolean
+                api_key:
+                  type: string
+                  description: Write-only local override. Blank values preserve the current saved override.
+                clear_api_key:
+                  type: boolean
+                  description: Clear the saved local override before returning sanitized metadata.
+      responses:
+        "200":
+          description: Sanitized provider setting returned
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProviderSetting"
+        "404":
+          description: Provider not found
+  /api/providers/{provider}/credential:
+    delete:
+      summary: Clear a saved local provider API key override
+      parameters:
+        - $ref: "#/components/parameters/Provider"
+      responses:
+        "200":
+          description: Sanitized provider setting returned after the override is removed
+          content:
+            application/json:
+              schema:
+                $ref: "#/components/schemas/ProviderSetting"
+        "404":
+          description: Provider not found
 components:
   parameters:
     CaseId:
@@ -182,7 +238,38 @@ components:
       required: true
       schema:
         type: string
+    Provider:
+      name: provider
+      in: path
+      required: true
+      schema:
+        type: string
+        enum: [openai, claude, ollama]
   schemas:
+    ProviderSetting:
+      type: object
+      description: Provider settings metadata. API key values are never returned.
+      properties:
+        provider:
+          type: string
+        endpoint:
+          type: string
+        model:
+          type: string
+        api_key_env:
+          type: string
+          nullable: true
+        enabled:
+          type: boolean
+        requires_api_key:
+          type: boolean
+        has_api_key:
+          type: boolean
+        credential_source:
+          type: string
+          enum: [local_override, environment, missing, not_required]
+        updated_at:
+          type: string
     Error:
       type: object
       properties:

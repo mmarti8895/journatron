@@ -169,6 +169,7 @@ class WebTests(unittest.TestCase):
             status, providers = server.json_request("GET", "/api/providers")
             self.assertEqual(status, 200)
             self.assertEqual({item["provider"] for item in providers["providers"]}, {"claude", "ollama", "openai"})
+            self.assertTrue(all("api_key" not in item for item in providers["providers"]))
             status, _ = server.json_request("DELETE", f"/api/cases/{case_id}")
             self.assertEqual(status, 200)
             status, missing = server.json_request("GET", f"/api/cases/{case_id}")
@@ -186,6 +187,74 @@ class WebTests(unittest.TestCase):
             self.assertEqual(status, 404)
             status, post_missing = server.json_request("POST", "/api/nope", {})
             self.assertEqual(status, 404)
+
+    def test_provider_settings_api_and_gear_accessed_ui(self) -> None:
+        with WebServer() as server:
+            status, _, body = server.request("GET", "/")
+            self.assertEqual(status, 200)
+            self.assertIn('aria-label="Settings"', body.decode())
+
+            status, created = server.json_request("POST", "/api/cases", {"name": "Settings Case"})
+            self.assertEqual(status, 201)
+            case_id = created["id"]
+            form = (
+                "endpoint=https%3A%2F%2Fapi.openai.test%2Fv1%2Fchat%2Fcompletions"
+                "&model=gpt-settings&enabled=yes&api_key=ui-secret"
+                f"&return_case={case_id}"
+            )
+            status, headers, _ = server.request(
+                "POST",
+                "/settings/providers/openai",
+                form,
+                {"Content-Type": "application/x-www-form-urlencoded"},
+            )
+            self.assertEqual(status, 303)
+            self.assertEqual(headers["Location"], f"/settings?case={case_id}")
+
+            status, settings_payload = server.json_request("GET", "/api/providers")
+            self.assertEqual(status, 200)
+            openai = {item["provider"]: item for item in settings_payload["providers"]}["openai"]
+            self.assertEqual(openai["credential_source"], "local_override")
+            self.assertEqual(openai["endpoint"], "https://api.openai.test/v1/chat/completions")
+            self.assertEqual(openai["model"], "gpt-settings")
+            self.assertNotIn("ui-secret", json.dumps(settings_payload, sort_keys=True))
+
+            status, _, settings_html = server.request("GET", f"/settings?case={case_id}")
+            decoded_settings = settings_html.decode()
+            self.assertEqual(status, 200)
+            self.assertIn("Provider Settings", decoded_settings)
+            self.assertIn("openai", decoded_settings)
+            self.assertIn("claude", decoded_settings)
+            self.assertIn("ollama", decoded_settings)
+            self.assertIn("local override", decoded_settings)
+            self.assertNotIn("ui-secret", decoded_settings)
+
+            status, updated = server.json_request(
+                "PUT",
+                "/api/providers/openai",
+                {
+                    "endpoint": "https://api.openai.test/v2/chat/completions",
+                    "model": "gpt-api",
+                    "enabled": False,
+                    "api_key": "api-secret",
+                },
+            )
+            self.assertEqual(status, 200)
+            self.assertFalse(updated["enabled"])
+            self.assertEqual(updated["credential_source"], "local_override")
+            self.assertNotIn("api-secret", json.dumps(updated, sort_keys=True))
+
+            status, _, workspace_html = server.request("GET", f"/?case={case_id}")
+            decoded_workspace = workspace_html.decode()
+            self.assertEqual(status, 200)
+            self.assertIn("Consent:", decoded_workspace)
+            self.assertNotIn("<h3>Provider</h3>", decoded_workspace)
+            self.assertNotIn("<option value='openai'>openai</option>", decoded_workspace)
+
+            status, cleared = server.json_request("DELETE", "/api/providers/openai/credential")
+            self.assertEqual(status, 200)
+            self.assertEqual(cleared["credential_source"], "missing")
+            self.assertNotIn("api-secret", json.dumps(cleared, sort_keys=True))
 
     def test_form_routes_openapi_and_errors(self) -> None:
         with WebServer() as server:
@@ -240,6 +309,7 @@ class WebTests(unittest.TestCase):
             status, _, html = server.request("GET", f"/?case={case_id}")
             self.assertEqual(status, 200)
             self.assertIn("Form Case", html.decode())
+            self.assertIn("<option value=''>No LLM</option>", html.decode())
             status, openapi_headers, openapi = server.request("GET", "/openapi.yaml")
             self.assertEqual(status, 200)
             self.assertIn("application/yaml", openapi_headers["Content-Type"])

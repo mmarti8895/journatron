@@ -123,6 +123,95 @@ class PrivacyProviderTests(unittest.TestCase):
         self.assertEqual(claude_http.calls[0]["headers"]["x-api-key"], "dotenv-claude")
         self.assertIsNone(ProviderSettings("ollama", "http://127.0.0.1", "model", None).api_key())
 
+    def test_provider_settings_sources_resolution_and_local_override(self) -> None:
+        with TemporaryDirectory() as tmp:
+            app = JournatronApp(
+                AppConfig.from_env(
+                    {
+                        "JOURNATRON_DATA_DIR": str(Path(tmp) / "data"),
+                        "OPENAI_API_KEY": "env-openai-secret",
+                    }
+                )
+            )
+            settings = {item["provider"]: item for item in app.providers.list_settings()}
+            self.assertEqual(settings["openai"]["credential_source"], "environment")
+            self.assertTrue(settings["openai"]["has_api_key"])
+            self.assertEqual(settings["claude"]["credential_source"], "missing")
+            self.assertFalse(settings["claude"]["has_api_key"])
+            self.assertEqual(settings["ollama"]["credential_source"], "not_required")
+            self.assertFalse(settings["ollama"]["requires_api_key"])
+
+            local_secret = "local-openai-secret"
+            updated = app.providers.update_settings(
+                "openai",
+                endpoint="https://api.openai.test/v1/chat/completions",
+                model="gpt-local",
+                enabled=True,
+                api_key=local_secret,
+            )
+            provider, setting = app.providers.get("openai")
+            self.assertEqual(updated["credential_source"], "local_override")
+            self.assertEqual(setting["model"], "gpt-local")
+            self.assertEqual(provider.settings.api_key(), local_secret)
+            self.assertNotIn(local_secret, json.dumps(updated, sort_keys=True))
+
+    def test_provider_settings_blank_key_preserves_and_clear_removes_override(self) -> None:
+        with TemporaryDirectory() as tmp:
+            app = JournatronApp(
+                AppConfig.from_env(
+                    {
+                        "JOURNATRON_DATA_DIR": str(Path(tmp) / "data"),
+                        "OPENAI_API_KEY": "env-openai-secret",
+                    }
+                )
+            )
+            app.providers.update_settings("openai", api_key="local-openai-secret")
+            app.providers.update_settings("openai", model="gpt-blank-update", api_key="")
+            provider, setting = app.providers.get("openai")
+            self.assertEqual(setting["model"], "gpt-blank-update")
+            self.assertEqual(provider.settings.api_key(), "local-openai-secret")
+
+            cleared = app.providers.clear_api_key("openai")
+            provider, _ = app.providers.get("openai")
+            self.assertEqual(cleared["credential_source"], "environment")
+            self.assertEqual(provider.settings.api_key(), "env-openai-secret")
+
+            app.providers.update_settings("openai", api_key="replacement-local-secret")
+            cleared_by_update = app.providers.update_settings("openai", clear_api_key=True)
+            provider, _ = app.providers.get("openai")
+            self.assertEqual(cleared_by_update["credential_source"], "environment")
+            self.assertEqual(provider.settings.api_key(), "env-openai-secret")
+
+            with self.assertRaises(ValueError):
+                app.providers.update_settings("openai", endpoint="")
+            with self.assertRaises(ValueError):
+                app.providers.update_settings("openai", model=" ")
+
+    def test_saved_provider_key_is_omitted_from_serialized_surfaces(self) -> None:
+        with TempApp() as app:
+            secret = "local-openai-secret"
+            app.providers.update_settings("openai", api_key=secret)
+            case = app.cases.create_case("Case")
+            app.artifacts.upload(case["id"], "journal.log", JOURNAL_TEXT.encode())
+            app.db.grant_remote_consent(case["id"], "openai", True)
+            app.providers._overrides["openai"] = StaticProvider("openai", "remote response")
+            job = app.analysis.run(case["id"], "openai")
+            chat = app.chat.ask(case["id"], "database errors", "openai")
+
+            serialized = json.dumps(
+                {
+                    "providers": app.providers.list_settings(),
+                    "provider_settings": app.db.list_provider_settings(),
+                    "audit": app.db.list_provider_audit(case["id"]),
+                    "job": job,
+                    "chat": chat,
+                    "turns": app.db.list_chat_turns(case["id"]),
+                },
+                sort_keys=True,
+            )
+            self.assertIn("local_override", serialized)
+            self.assertNotIn(secret, serialized)
+
     def test_app_provider_state_and_audit_do_not_expose_dotenv_secret(self) -> None:
         with TemporaryDirectory() as tmp:
             dotenv = Path(tmp) / ".env"
@@ -139,10 +228,12 @@ class PrivacyProviderTests(unittest.TestCase):
             job = app.analysis.run(case["id"], "openai")
 
             provider_settings = json.dumps(app.db.list_provider_settings(), sort_keys=True)
+            sanitized_settings = json.dumps(app.providers.list_settings(), sort_keys=True)
             audit_records = json.dumps(app.db.list_provider_audit(case["id"]), sort_keys=True)
             job_payload = json.dumps(job, sort_keys=True)
             self.assertIn("OPENAI_API_KEY", provider_settings)
             self.assertNotIn(secret, provider_settings)
+            self.assertNotIn(secret, sanitized_settings)
             self.assertNotIn(secret, audit_records)
             self.assertNotIn(secret, job_payload)
 

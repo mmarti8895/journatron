@@ -98,6 +98,12 @@ class Database:
                     updated_at TEXT NOT NULL
                 );
 
+                CREATE TABLE IF NOT EXISTS provider_credentials (
+                    provider TEXT PRIMARY KEY REFERENCES provider_settings(provider) ON DELETE CASCADE,
+                    api_key TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+
                 CREATE TABLE IF NOT EXISTS provider_audit (
                     id TEXT PRIMARY KEY,
                     case_id TEXT NOT NULL REFERENCES cases(id) ON DELETE CASCADE,
@@ -232,6 +238,32 @@ class Database:
         with self.connect() as conn:
             rows = conn.execute("SELECT * FROM provider_settings ORDER BY provider").fetchall()
         return [{**dict(row), "enabled": bool(row["enabled"])} for row in rows]
+
+    def set_provider_credential(self, provider: str, api_key: str) -> dict[str, Any]:
+        now = utc_now()
+        with self.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO provider_credentials (provider, api_key, updated_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(provider) DO UPDATE SET
+                    api_key = excluded.api_key,
+                    updated_at = excluded.updated_at
+                """,
+                (provider, api_key, now),
+            )
+        return {"provider": provider, "updated_at": now}
+
+    def get_provider_credential(self, provider: str) -> str | None:
+        with self.connect() as conn:
+            row = conn.execute("SELECT api_key FROM provider_credentials WHERE provider = ?", (provider,)).fetchone()
+        return None if row is None else str(row["api_key"])
+
+    def clear_provider_credential(self, provider: str) -> dict[str, Any]:
+        now = utc_now()
+        with self.connect() as conn:
+            conn.execute("DELETE FROM provider_credentials WHERE provider = ?", (provider,))
+        return {"provider": provider, "updated_at": now}
 
     def create_artifact(
         self,
